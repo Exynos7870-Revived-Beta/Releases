@@ -72,9 +72,6 @@ jobs:
           no_output_timeout: 55m
           command: |
             cd ~/twrp
-            export USE_CCACHE=1
-            export CCACHE_EXEC=/usr/bin/ccache
-            export CCACHE_DIR="$HOME/.ccache"
             source build/envsetup.sh
             lunch "twrp_<< parameters.device >>-eng"
             mkdir -p "out/target/product/<< parameters.device >>/recovery/root/system/etc"
