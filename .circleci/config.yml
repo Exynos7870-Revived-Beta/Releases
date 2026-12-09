@@ -1,0 +1,162 @@
+version: 2.1
+
+parameters:
+  resource_class:
+    type: string
+    default: "2xlarge.gen2"
+  release_tag_prefix:
+    type: string
+    default: "twrp-3.7.1-12.0"
+
+jobs:
+  build-twrp:
+    parameters:
+      device:
+        type: string
+    machine:
+      image: ubuntu-2204:current
+    resource_class: << pipeline.parameters.resource_class >>
+    steps:
+      - run:
+          name: Install build dependencies
+          command: |
+            sudo apt-get update
+            sudo apt-get install -y \
+              bc bison build-essential ccache curl flex \
+              g++-multilib gcc-multilib git gnupg gperf imagemagick \
+              lib32ncurses5-dev lib32readline-dev lib32z1-dev \
+              liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
+              libssl-dev libxml2 libxml2-utils lzop pngcrush rsync \
+              schedtool squashfs-tools xsltproc zip zlib1g-dev \
+              python3 python-is-python3 xz-utils
+            mkdir -p ~/.local/bin
+            curl -sL https://storage.googleapis.com/git-repo-downloads/repo -o ~/.local/bin/repo
+            chmod +x ~/.local/bin/repo
+            git config --global user.name "Exynos7870 CI"
+            git config --global user.email "ci@exynos7870.local"
+            git config --global color.ui false
+
+      - run:
+          name: Sync TWRP 12.1 manifest, device tree, and kernel
+          command: |
+            export PATH="$HOME/.local/bin:$PATH"
+            mkdir -p ~/twrp && cd ~/twrp
+            repo init --depth=1 \
+              -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git \
+              -b twrp-12.1
+            repo sync -c -j"$(nproc)" --no-tags --no-clone-bundle --force-sync
+
+            git clone --depth=1 -b twrp-12.1 \
+              "https://github.com/Exynos7870-Revived-Beta/android_device_samsung_<< parameters.device >>.git" \
+              "device/samsung/<< parameters.device >>"
+
+            git clone --depth=1 -b twrp-12.1 \
+              "https://github.com/Exynos7870-Revived-Beta/android_kernel_samsung_exynos7870.git" \
+              "kernel/samsung/exynos7870"
+
+      - run:
+          name: Apply C++ recovery patches (0002 & 0003)
+          command: |
+            cd ~/twrp
+            PATCH_DIR="device/samsung/<< parameters.device >>/patches"
+            for p in \
+              "$PATCH_DIR/0002-partitionmanager-Use-_exit-in-child-decrypt-process.patch" \
+              "$PATCH_DIR/0003-mtp-Fix-date-properties-type.patch"; do
+              if [ -f "$p" ] && git -C bootable/recovery apply --check --ignore-whitespace "$p" >/dev/null 2>&1; then
+                git -C bootable/recovery apply --ignore-whitespace "$p"
+              fi
+            done
+
+      - run:
+          name: Build TWRP recoveryimage for << parameters.device >>
+          no_output_timeout: 55m
+          command: |
+            cd ~/twrp
+            export USE_CCACHE=1
+            export CCACHE_EXEC=/usr/bin/ccache
+            export CCACHE_DIR="$HOME/.ccache"
+            source build/envsetup.sh
+            lunch "twrp_<< parameters.device >>-eng"
+            mkdir -p "out/target/product/<< parameters.device >>/recovery/root/system/etc"
+            m -j"$(nproc)" recoveryimage
+
+      - run:
+          name: Package .img and Odin .tar
+          command: |
+            mkdir -p /tmp/artifacts
+            OUT_PROD="$HOME/twrp/out/target/product/<< parameters.device >>"
+            cp -f "$OUT_PROD/recovery.img" "/tmp/artifacts/twrp-3.7.1_12-0_<< parameters.device >>.img"
+            tar -H ustar -cf "/tmp/artifacts/twrp-3.7.1_12-0_<< parameters.device >>.tar" -C "$OUT_PROD" recovery.img
+
+      - store_artifacts:
+          path: /tmp/artifacts
+      - persist_to_workspace:
+          root: /tmp
+          paths:
+            - artifacts
+
+  publish-release:
+    docker:
+      - image: cimg/base:current
+    steps:
+      - attach_workspace:
+          at: /tmp
+      - run:
+          name: Generate checksums & release notes
+          command: |
+            cd /tmp/artifacts
+            sha256sum twrp-3.7.1_12-0_*.img twrp-3.7.1_12-0_*.tar > sha256sums.txt
+            DATE_STR=$(date -u +%Y-%m-%d)
+            cat > RELEASE_NOTES.md << NOTES
+            # TWRP 3.7.1_12-0 for Samsung Exynos 7870 ($DATE_STR)
+
+            Automated CircleCI build from \`Exynos7870-Revived-Beta\` (\`twrp-12.1\` branch).
+
+            ## SHA-256 Checksums
+            \`\`\`text
+            $(cat sha256sums.txt)
+            \`\`\`
+            NOTES
+      - store_artifacts:
+          path: /tmp/artifacts
+      - run:
+          name: Publish GitHub Release (if GITHUB_TOKEN is configured)
+          command: |
+            if [ -z "${GITHUB_TOKEN:-}" ]; then
+              echo "GITHUB_TOKEN not set; skipping GitHub Release upload (artifacts stored in CircleCI)."
+              exit 0
+            fi
+            curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+            echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages/stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null
+            sudo apt-get update && sudo apt-get install -y gh
+            TAG="<< pipeline.parameters.release_tag_prefix >>-$(date -u +%Y%m%d)"
+            TITLE="TWRP 3.7.1_12-0 for Samsung Exynos 7870 [$(date -u +%d/%m/%Y)]"
+            cd /tmp/artifacts
+            gh release create "$TAG" \
+              -R Exynos7870-Revived-Beta/Releases \
+              -t "$TITLE" \
+              -F RELEASE_NOTES.md \
+              twrp-3.7.1_12-0_*.img twrp-3.7.1_12-0_*.tar sha256sums.txt || \
+            gh release upload "$TAG" \
+              -R Exynos7870-Revived-Beta/Releases \
+              twrp-3.7.1_12-0_*.img twrp-3.7.1_12-0_*.tar sha256sums.txt \
+              --clobber
+
+workflows:
+  build-and-release:
+    jobs:
+      - build-twrp:
+          matrix:
+            parameters:
+              device:
+                - a3y17lte
+                - j5y17lte
+                - j6lte
+                - j7velte
+                - j7xelte
+                - j7y17lte
+                - on7xelte
+                - on7xreflte
+      - publish-release:
+          requires:
+            - build-twrp
