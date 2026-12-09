@@ -107,16 +107,16 @@ jobs:
             cd /tmp/artifacts
             sha256sum twrp-3.7.1_12-0_*.img twrp-3.7.1_12-0_*.tar > sha256sums.txt
             DATE_STR=$(date -u +%Y-%m-%d)
-            cat > RELEASE_NOTES.md << NOTES
-            # TWRP 3.7.1_12-0 for Samsung Exynos 7870 ($DATE_STR)
-
-            Automated CircleCI build from \`Exynos7870-Revived-Beta\` (\`twrp-12.1\` branch).
-
-            ## SHA-256 Checksums
-            \`\`\`text
-            $(cat sha256sums.txt)
-            \`\`\`
-            NOTES
+            {
+              echo "# TWRP 3.7.1_12-0 for Samsung Exynos 7870 ($DATE_STR)"
+              echo ""
+              echo "Automated CircleCI build from \`Exynos7870-Revived-Beta\` (\`twrp-12.1\` branch)."
+              echo ""
+              echo "## SHA-256 Checksums"
+              echo "\`\`\`text"
+              cat sha256sums.txt
+              echo "\`\`\`"
+            } > RELEASE_NOTES.md
       - store_artifacts:
           path: /tmp/artifacts
       - run:
