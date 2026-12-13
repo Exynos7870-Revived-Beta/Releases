@@ -73,6 +73,7 @@ jobs:
           command: |
             cd ~/twrp
             sed -i "/TW_EXCLUDE_NANO/d" "device/samsung/<< parameters.device >>/BoardConfig.mk"
+            printf "\nTW_EXCLUDE_APEX := true\nTW_EXCLUDE_TWRPAPP := true\nTW_EXCLUDE_PYTHON := true\nTW_INCLUDE_FUSE_NTFS := false\nTW_INCLUDE_NTFS_3G := false\n" >> "device/samsung/<< parameters.device >>/BoardConfig.mk"
             source build/envsetup.sh
             lunch "twrp_<< parameters.device >>-eng"
             mkdir -p "out/target/product/<< parameters.device >>/recovery/root/system/etc"
