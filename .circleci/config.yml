@@ -47,7 +47,7 @@ jobs:
             repo sync -c -j"$(nproc)" --no-tags --no-clone-bundle --force-sync
 
             git clone --depth=1 -b twrp-12.1 \
-              "https://github.com/Exynos7870-Revived-Beta/android_device_samsung_<< parameters.device >>.git" \
+              "https://${GITHUB_TOKEN:+x-access-token:${GITHUB_TOKEN}@}github.com/Exynos7870-Revived-Beta/android_device_samsung_<< parameters.device >>.git" \
               "device/samsung/<< parameters.device >>"
 
             git clone --depth=1 -b twrp-12.1 \
@@ -148,13 +148,24 @@ workflows:
             parameters:
               device:
                 - a3y17lte
+                - a6lte
+                - a2corelte
+                - a3xpremiumlte
                 - j5y17lte
                 - j6lte
                 - j7velte
                 - j7xelte
                 - j7y17lte
+                - j7toplte
+                - m10lte
                 - on7xelte
                 - on7xreflte
+                - gtaxlwifi
+                - gtaxllte
+                - gtanotexlwifi
+                - gtanotexllte
+                - gtactive2lte
+                - gtaxladwifi
       - publish-release:
           requires:
             - build-twrp
