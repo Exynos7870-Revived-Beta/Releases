@@ -123,7 +123,7 @@ jobs:
               echo "GITHUB_TOKEN not set; skipping GitHub Release upload (artifacts stored in CircleCI)."
               exit 0
             fi
-            GH_VER=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | grep -Po ""tag_name": "v\K[^"]*")
+            GH_VER=$(curl -fsSL https://api.github.com/repos/cli/cli/releases/latest | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'].lstrip('v'))")
             curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VER}/gh_${GH_VER}_linux_amd64.tar.gz" -o /tmp/gh.tgz
             tar -xzf /tmp/gh.tgz -C /tmp
             sudo mv "/tmp/gh_${GH_VER}_linux_amd64/bin/gh" /usr/local/bin/gh
