@@ -1,0 +1,163 @@
+version: 2.1
+
+parameters:
+  release_tag_prefix:
+    type: string
+    default: "zephyrkernel-24"
+
+jobs:
+  build-kernel:
+    docker:
+      - image: cimg/base:current
+    resource_class: large
+    parameters:
+      device:
+        type: string
+      defconfig:
+        type: string
+    steps:
+      - run:
+          name: Install kernel build dependencies
+          command: |
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bc bison flex \
+              libssl-dev libelf-dev make git python3 cpio lz4 xz-utils zip
+      - run:
+          name: Clone ZephyrKernel (normal & ksu) and AnyKernel3
+          command: |
+            git clone --depth=1 -b lineage-24.0-bpf \
+              https://github.com/Exynos7870-Revived-Beta/android_kernel_samsung_exynos7870.git ~/kernel-normal
+            git clone --depth=1 -b lineage-24.0-bpf-ksu \
+              https://github.com/Exynos7870-Revived-Beta/android_kernel_samsung_exynos7870.git ~/kernel-ksu
+            git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ~/ak3-base
+            rm -rf ~/ak3-base/.git ~/ak3-base/modules ~/ak3-base/patch ~/ak3-base/ramdisk
+            sed -i "s/^do.devicecheck=.*/do.devicecheck=0/" ~/ak3-base/anykernel.sh
+            sed -i "s|^block=.*|block=/dev/block/platform/13540000.dwmmc0/by-name/BOOT;|" ~/ak3-base/anykernel.sh
+            sed -i "s/^is_slot_device=.*/is_slot_device=0;/" ~/ak3-base/anykernel.sh
+            sed -i "s/^ramdisk_compression=.*/ramdisk_compression=auto;/" ~/ak3-base/anykernel.sh
+      - run:
+          name: Build & package normal, ksu, and ksu-susfs for << parameters.device >>
+          no_output_timeout: 35m
+          command: |
+            mkdir -p /tmp/artifacts
+
+            pkg_ak3() {
+              local variant="$1"
+              local img="$2"
+              rm -rf ~/ak3 && cp -a ~/ak3-base ~/ak3
+              cp -f "$img" ~/ak3/Image
+              sed -i "s/^kernel.string=.*/kernel.string=ZephyrKernel-24 << parameters.device >> ($variant)/" ~/ak3/anykernel.sh
+              (cd ~/ak3 && zip -r9 "/tmp/artifacts/ZephyrKernel-24-<< parameters.device >>-${variant}.zip" . -x "README.md")
+            }
+
+            # 1. normal (lineage-24.0-bpf)
+            cd ~/kernel-normal
+            mkdir -p out-normal
+            make -j"$(nproc)" O=out-normal ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- << parameters.defconfig >>
+            make -j"$(nproc)" O=out-normal ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs
+            pkg_ak3 "normal" "out-normal/arch/arm64/boot/Image"
+
+            # 2. ksu (lineage-24.0-bpf-ksu with SUSFS disabled)
+            cd ~/kernel-ksu
+            mkdir -p out-ksu
+            make -j"$(nproc)" O=out-ksu ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- << parameters.defconfig >>
+            sed -i "/CONFIG_KSU_SUSFS/d" out-ksu/.config
+            echo "# CONFIG_KSU_SUSFS is not set" >> out-ksu/.config
+            make -j"$(nproc)" O=out-ksu ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+            make -j"$(nproc)" O=out-ksu ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs
+            pkg_ak3 "ksu" "out-ksu/arch/arm64/boot/Image"
+
+            # 3. ksu-susfs (lineage-24.0-bpf-ksu with SUSFS enabled)
+            mkdir -p out-susfs
+            make -j"$(nproc)" O=out-susfs ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- << parameters.defconfig >>
+            make -j"$(nproc)" O=out-susfs ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image dtbs
+            pkg_ak3 "ksu-susfs" "out-susfs/arch/arm64/boot/Image"
+      - store_artifacts:
+          path: /tmp/artifacts
+      - persist_to_workspace:
+          root: /tmp
+          paths:
+            - artifacts
+
+  publish-release:
+    docker:
+      - image: cimg/base:current
+    steps:
+      - attach_workspace:
+          at: /tmp
+      - run:
+          name: Publish ZephyrKernel 24 GitHub Release
+          command: |
+            TAG="<< pipeline.parameters.release_tag_prefix >>-$(date -u +%Y%m%d)"
+            cd /tmp/artifacts
+            sha256sum *.zip > SHA256SUMS.txt
+            cat > /tmp/RELEASE_NOTES.md \<< NOTES
+            ZephyrKernel 24 (LineageOS 24.0 / Android 17) for all 19 Samsung Exynos 7870 devices.
+            Variants per device:
+            - normal (eBPF, no root)
+            - ksu (eBPF + KernelSU-Next)
+            - ksu-susfs (eBPF + KernelSU-Next + SuSFS)
+            NOTES
+            curl -fsSL https://github.com/cli/cli/releases/download/v2.63.2/gh_2.63.2_linux_amd64.tar.gz -o /tmp/gh.tgz
+            tar -xzf /tmp/gh.tgz -C /tmp
+            GH=/tmp/gh_2.63.2_linux_amd64/bin/gh
+            $GH release delete "$TAG" --repo Exynos7870-Revived-Beta/Releases -y 2>/dev/null || true
+            $GH release create "$TAG" /tmp/artifacts/* \
+              --repo Exynos7870-Revived-Beta/Releases \
+              --title "ZephyrKernel 24 ($TAG)" \
+              --notes-file /tmp/RELEASE_NOTES.md
+
+workflows:
+  build-and-release-kernel-24:
+    jobs:
+      - build-kernel:
+          name: kernel-<< matrix.device >>
+          matrix:
+            parameters:
+              device:
+                - a3y17lte
+                - j5y17lte
+                - j6lte
+                - j7velte
+                - j7xelte
+                - j7y17lte
+                - on7xelte
+                - on7xreflte
+                - a6lte
+                - a2corelte
+                - j7toplte
+                - a3xpremiumlte
+                - gtaxlwifi
+                - gtaxllte
+                - gtanotexlwifi
+                - gtanotexllte
+                - gtactive2lte
+                - gtaxladwifi
+            exclude: []
+          defconfig: exynos7870-<< matrix.device >>_defconfig
+      - build-kernel:
+          name: kernel-m10lte
+          device: m10lte
+          defconfig: exynos7870-m10ltesea_defconfig
+      - publish-release:
+          requires:
+            - kernel-a3y17lte
+            - kernel-j5y17lte
+            - kernel-j6lte
+            - kernel-j7velte
+            - kernel-j7xelte
+            - kernel-j7y17lte
+            - kernel-on7xelte
+            - kernel-on7xreflte
+            - kernel-a6lte
+            - kernel-a2corelte
+            - kernel-j7toplte
+            - kernel-a3xpremiumlte
+            - kernel-gtaxlwifi
+            - kernel-gtaxllte
+            - kernel-gtanotexlwifi
+            - kernel-gtanotexllte
+            - kernel-gtactive2lte
+            - kernel-gtaxladwifi
+            - kernel-m10lte
